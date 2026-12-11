@@ -60,7 +60,30 @@ const I = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/>',
 };
+I.shield = '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m8.8 12 2.2 2.2 4.4-4.4"/>';
+I.ban = '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>';
+I.crown = '<path d="M4 8l4 3.5L12 5l4 6.5L20 8l-1.6 10H5.6z"/>';
+I.badge = '<path d="M12 2.8l2.1 1.6 2.6-.3 1 2.4 2.4 1-.3 2.6 1.6 2.1-1.6 2.1.3 2.6-2.4 1-1 2.4-2.6-.3L12 21.2l-2.1-1.6-2.6.3-1-2.4-2.4-1 .3-2.6L2.8 12l1.6-2.1-.3-2.6 2.4-1 1-2.4 2.6.3z"/><path d="m8.6 12.2 2.3 2.3 4.6-4.8"/>';
 const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+
+// ---------- Verifiziert-Abzeichen & Rollen ----------
+// Eigenes Siegel: gewellte Rosette mit Haken
+const SEAL = (() => {
+  const pts = [], n = 12;
+  for (let i = 0; i < n * 2; i++) {
+    const a = (i / (n * 2)) * Math.PI * 2 - Math.PI / 2, r = i % 2 ? 9.3 : 11;
+    pts.push(`${(12 + Math.cos(a) * r).toFixed(2)} ${(12 + Math.sin(a) * r).toFixed(2)}`);
+  }
+  return `M${pts.join(' L')}Z`;
+})();
+const isVerified = (u) => !!(u && (u.verified || u.role === 'owner'));
+const badge = (u) => isVerified(u)
+  ? `<svg class="vbadge" viewBox="0 0 24 24" role="img" aria-label="Verifiziert"><path d="${SEAL}" fill="var(--verified)" stroke="var(--verified)" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.6 12.3 3 3 5.9-6.1" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  : '';
+const nameB = (u, field = 'name') => `${esc(u[field])}${badge(u)}`;
+const staff = () => S.me && (S.me.role === 'owner' || S.me.role === 'admin');
+const owner = () => S.me && S.me.role === 'owner';
+const roleLabel = (r) => ({ owner: 'Owner', admin: 'Admin' }[r] || '');
 
 // ---------- Formatierung ----------
 function ago(ts) {
@@ -372,6 +395,7 @@ const ROUTES = [
   [/^\/saved$/, viewSaved, null],
   [/^\/p\/(\d+)$/, viewPost, null, { noDock: true }],
   [/^\/u\/([^/]+)$/, viewProfile, 'profile?'],
+  [/^\/admin$/, viewAdmin, null],
 ];
 
 function parseHash() {
@@ -471,7 +495,7 @@ function postHTML(p) {
   return `<article class="post" data-post="${p.id}">
     <div class="post-head">
       <a href="#/u/${enc(u.username)}" aria-label="${esc(u.name)}">${avatar(u, 'm')}</a>
-      <a class="who" href="#/u/${enc(u.username)}"><b>${esc(u.name)}</b><small>@${esc(u.username)} · ${ago(p.created_at)}</small></a>
+      <a class="who" href="#/u/${enc(u.username)}"><b>${nameB(u)}</b><small>@${esc(u.username)} · ${ago(p.created_at)}</small></a>
       <button class="icon-btn" data-act="post-more" data-id="${p.id}" aria-label="Optionen">${icon('more')}</button>
     </div>
     ${media}
@@ -484,7 +508,7 @@ function postHTML(p) {
     </div>
     <div class="meta">
       <div class="likes" ${p.like_count ? '' : 'hidden'}>Gefällt <span class="num">${fmt(p.like_count)}</span> <span class="unit">${p.like_count === 1 ? 'Person' : 'Personen'}</span></div>
-      ${p.image && p.caption ? `<div class="caption"><b>${esc(u.username)}</b>${captionHTML(p.caption)}</div>` : ''}
+      ${p.image && p.caption ? `<div class="caption"><b>${nameB(u, 'username')}</b>${captionHTML(p.caption)}</div>` : ''}
       <button class="comments-link" data-act="comments" data-id="${p.id}" ${p.comment_count ? '' : 'hidden'}>${commentsLabel(p.comment_count)}</button>
     </div>
   </article>`;
@@ -522,7 +546,7 @@ function userRow(u, { action = 'follow', sub } = {}) {
     right = `<button class="btn small ${u.following ? '' : 'primary'}" data-act="follow" data-user="${esc(u.username)}">${u.following ? 'Folge ich' : 'Folgen'}</button>`;
   }
   return `<div class="row"><a href="#/u/${enc(u.username)}" data-close>${avatar(u, 'm')}</a>
-    <a class="txt" href="#/u/${enc(u.username)}" data-close><b>${esc(u.username)}</b><small>${esc(sub ?? u.name)}</small></a>${right}</div>`;
+    <a class="txt" href="#/u/${enc(u.username)}" data-close><b>${nameB(u, 'username')}</b><small>${esc(sub ?? u.name)}</small></a>${right}</div>`;
 }
 
 // ---------- Globale Aktionen (Event-Delegation) ----------
@@ -619,8 +643,106 @@ function postMenu(id) {
   if (mine) {
     items.push({ icon: 'edit', label: 'Bearbeiten', run: () => editPost(id) });
     items.push({ icon: 'trash', label: 'Löschen', danger: true, run: () => deletePost(id) });
+  } else if (staff()) {
+    items.push({ icon: 'trash', label: 'Beitrag entfernen (Moderation)', danger: true, run: () => deletePost(id) });
+    items.push(...modItems(p.user, () => router()));
   }
   menuSheet(items);
+}
+
+// ==========================================================
+//   Verwaltung: Häkchen, Admins, Sperren
+// ==========================================================
+// Menüpunkte für Owner/Admins zu einem fremden Konto
+function modItems(u, refresh) {
+  if (!staff() || !u || u.id === S.me.id || u.role === 'owner') return [];
+  if (u.role === 'admin' && !owner()) return [];
+  const items = [];
+  if (owner()) {
+    items.push(isVerified(u)
+      ? { icon: 'badge', label: 'Häkchen entfernen', run: () => modAction(u, 'verify', { verified: false }, 'Häkchen entfernt', refresh) }
+      : { icon: 'badge', label: 'Häkchen vergeben', run: () => modAction(u, 'verify', { verified: true }, `@${u.username} ist jetzt verifiziert`, refresh) });
+    items.push(u.role === 'admin'
+      ? { icon: 'shield', label: 'Admin-Rechte entziehen', run: () => modAction(u, 'role', { role: 'user' }, 'Admin-Rechte entzogen', refresh) }
+      : { icon: 'shield', label: 'Zum Admin machen', run: () => modAction(u, 'role', { role: 'admin' }, `@${u.username} ist jetzt Admin`, refresh) });
+  }
+  items.push(u.banned
+    ? { icon: 'ban', label: 'Sperre aufheben', run: () => modAction(u, 'ban', { banned: false }, 'Sperre aufgehoben', refresh) }
+    : { icon: 'ban', label: 'Konto sperren', danger: true, run: () => openBan(u, refresh) });
+  items.push({ icon: 'trash', label: 'Alle Inhalte entfernen', danger: true, run: async () => {
+    if (await confirmSheet(`Alle Beiträge, Stories und Kommentare von @${u.username} entfernen?`, 'Alles entfernen')) modAction(u, 'clear', {}, 'Inhalte entfernt', refresh);
+  } });
+  return items;
+}
+
+async function modAction(u, action, body, msg, refresh) {
+  try {
+    const { user } = await api(`/admin/users/${enc(u.username)}/${action}`, { method: 'POST', body });
+    Object.assign(u, user);
+    toast(msg);
+    refresh?.(user);
+  } catch (e) { oops(e); }
+}
+
+function openBan(u, refresh) {
+  const sh = sheet({ title: `@${u.username} sperren`, body: `<div class="sh-pad">
+      <p style="margin:0 0 16px;color:var(--fg-2)">Das Konto wird sofort abgemeldet und ist für alle unsichtbar: Profil, Beiträge, Kommentare und Stories. Du kannst die Sperre jederzeit aufheben.</p>
+      <label class="field"><input name="reason" maxlength="200" placeholder=" "><span>Grund (optional, sieht die Person beim Anmelden)</span></label></div>`,
+    foot: '<button class="btn block danger" data-ok>Konto sperren</button>' });
+  $('[data-ok]', sh.foot).onclick = async () => {
+    sh.close();
+    await modAction(u, 'ban', { banned: true, reason: $('input', sh.body).value }, `@${u.username} ist gesperrt`, refresh);
+  };
+}
+
+async function viewAdmin(ctx) {
+  setTop(orbBack(), owner() ? 'Owner' : 'Admin', '<span class="orb" style="visibility:hidden"></span>');
+  const view = $('#view');
+  if (!staff()) { view.innerHTML = emptyState('lock', 'Kein Zugriff', 'Diese Seite ist nur für das Team.'); return; }
+  const filter = ctx.query.get('f') || 'all';
+  const filters = [['all', 'Alle'], ['verified', 'Verifiziert'], ['staff', 'Team'], ['banned', 'Gesperrt']];
+  view.innerHTML = `<div class="hello"><h1>${owner() ? 'Owner-Bereich' : 'Moderation'}</h1><p>${owner() ? 'Häkchen vergeben, Admins ernennen, Konten sperren.' : 'Konten sperren und Inhalte entfernen.'}</p></div>
+    <div class="admin-stats stagger" data-stats>${'<div class="sk" style="height:74px;border-radius:20px"></div>'.repeat(4)}</div>
+    <div class="search">${icon('search')}<input type="search" placeholder="Konten suchen" autocomplete="off" data-q value="${esc(ctx.query.get('q') || '')}"></div>
+    <div class="chips">${filters.map(([k, l]) => `<a class="chip ${k === filter ? 'on' : ''}" href="#/admin?f=${k}">${l}</a>`).join('')}</div>
+    <div data-users>${loader()}</div>`;
+  const loadStats = () => api('/admin/stats').then(({ stats: s }) => {
+    if (!ctx.alive()) return;
+    $('[data-stats]', view).innerHTML = [[s.users, 'Konten'], [s.new_today, 'Neu heute'], [s.verified, 'Verifiziert'], [s.banned, 'Gesperrt']]
+      .map(([n, l]) => `<div class="stat"><b>${fmt(n)}</b><small>${l}</small></div>`).join('');
+  }).catch(() => {});
+  const box = $('[data-users]', view), input = $('[data-q]', view);
+  let users = [];
+  const load = async () => {
+    loadStats();
+    try {
+      ({ users } = await api(`/admin/users?filter=${filter}&q=${encodeURIComponent(input.value.trim())}`));
+      if (!ctx.alive()) return;
+      box.innerHTML = users.length ? `<div class="list">${users.map(adminRow).join('')}</div>` : emptyState('user', 'Keine Konten', 'Nichts gefunden.');
+      markLoaded(box);
+    } catch (e) { oops(e); }
+  };
+  let t;
+  input.oninput = () => { clearTimeout(t); t = setTimeout(load, 220); };
+  box.onclick = (e) => {
+    const b = e.target.closest('[data-mod]');
+    if (!b) return;
+    const u = users.find((x) => x.username === b.dataset.mod);
+    const items = modItems(u, load);
+    if (items.length) menuSheet(items, `@${u.username}`);
+  };
+  load();
+}
+
+function adminRow(u) {
+  const tags = [
+    u.role !== 'user' ? `<span class="role-tag ${u.role}">${icon(u.role === 'owner' ? 'crown' : 'shield')}${roleLabel(u.role)}</span>` : '',
+    u.banned ? `<span class="role-tag banned">${icon('ban')}Gesperrt</span>` : '',
+  ].join('');
+  const canMod = modItems(u).length > 0;
+  return `<div class="row ${u.banned ? 'is-banned' : ''}"><a href="#/u/${enc(u.username)}">${avatar(u, 'm')}</a>
+    <a class="txt" href="#/u/${enc(u.username)}"><b>${nameB(u, 'username')}</b><small>${esc(u.name)} · ${fmt(u.followers)} Follower · ${fmt(u.posts)} Beiträge</small>${tags ? `<span class="tags">${tags}</span>` : ''}</a>
+    ${canMod ? `<button class="icon-btn" data-mod="${esc(u.username)}" aria-label="Verwalten">${icon('more')}</button>` : ''}</div>`;
 }
 
 async function copyLink(id) {
@@ -663,9 +785,9 @@ async function deletePost(id) {
 
 // ---------- Kommentare ----------
 function commentHTML(c, postOwner) {
-  const canDel = c.mine || postOwner === S.me.id;
+  const canDel = c.mine || postOwner === S.me.id || staff();
   return `<div class="comment" data-comment="${c.id}"><a href="#/u/${enc(c.user.username)}" data-close>${avatar(c.user, 's')}</a>
-    <div class="body"><a href="#/u/${enc(c.user.username)}" data-close><b>${esc(c.user.username)}</b></a><span class="t">${rich(c.text)}</span>
+    <div class="body"><a href="#/u/${enc(c.user.username)}" data-close><b>${nameB(c.user, 'username')}</b></a><span class="t">${rich(c.text)}</span>
     <small>${ago(c.created_at)}${canDel ? `<button class="del" data-del-comment="${c.id}">Löschen</button>` : ''}</small></div></div>`;
 }
 
@@ -743,7 +865,7 @@ async function openShare(postId) {
     for (const u of [...conversations.map((c) => c.user), ...users]) if (!seen.has(u.id)) { seen.add(u.id); people.push(u); }
     const box = $('[data-people]', sh.body);
     box.innerHTML = people.length
-      ? people.slice(0, 20).map((u) => `<div class="row">${avatar(u, 'm')}<div class="txt"><b>${esc(u.username)}</b><small>${esc(u.name)}</small></div><button class="btn small primary" data-send-to="${esc(u.username)}">Senden</button></div>`).join('')
+      ? people.slice(0, 20).map((u) => `<div class="row">${avatar(u, 'm')}<div class="txt"><b>${nameB(u, 'username')}</b><small>${esc(u.name)}</small></div><button class="btn small primary" data-send-to="${esc(u.username)}">Senden</button></div>`).join('')
       : '<p style="color:var(--muted);padding:0 20px">Folge Menschen, um Beiträge mit ihnen zu teilen.</p>';
     markLoaded(box);
     box.onclick = async (e) => {
@@ -766,6 +888,7 @@ async function openDrawer() {
   const links = [
     ['#/', 'home', 'Startseite'], ['#/space', 'space', 'Space'], ['#/chats', 'chat', 'Chats', S.badges.messages],
     ['#/activity', 'heart', 'Aktivität', n], ['#/saved', 'bookmark', 'Gespeichert'], [`#/u/${enc(S.me.username)}`, 'user', 'Profil'],
+    ...(staff() ? [['#/admin', owner() ? 'crown' : 'shield', owner() ? 'Owner-Bereich' : 'Moderation']] : []),
   ];
   d.innerHTML = `<div class="drawer-scrim"></div><aside class="drawer" aria-label="Menü"><div class="glow"></div>
     <nav>${links.map(([h, ic, l, c], i) => `<a href="${h}" style="transition-delay:${80 + i * 40}ms">${icon(ic)}${l}${c ? `<span class="n">${c}</span>` : ''}</a>`).join('')}</nav>
@@ -846,7 +969,7 @@ async function viewHome(ctx) {
 }
 
 function suggestCard(u) {
-  return `<div class="scard"><a href="#/u/${enc(u.username)}">${avatar(u, 'l')}</a><b>${esc(u.name)}</b><small>@${esc(u.username)}</small>
+  return `<div class="scard"><a href="#/u/${enc(u.username)}">${avatar(u, 'l')}</a><b>${nameB(u)}</b><small>@${esc(u.username)}</small>
     <button class="btn small primary" data-act="follow" data-user="${esc(u.username)}">Folgen</button></div>`;
 }
 
@@ -899,7 +1022,7 @@ function openStories(groups, gi = 0, onDone) {
     markSeen(it.id);
     stage.innerHTML = `<div class="bgblur" style="background-image:url('${esc(it.image)}')"></div><img class="frame" src="${esc(it.image)}" alt="">
       <div class="bars">${g.items.map((_, k) => `<i><b style="width:${k < ii ? 100 : 0}%"></b></i>`).join('')}</div>
-      <div class="s-head">${avatar(g.user, 's')}<div class="who">${esc(g.user.username)}<small>${ago(it.created_at)}</small></div>
+      <div class="s-head">${avatar(g.user, 's')}<div class="who">${nameB(g.user, 'username')}<small>${ago(it.created_at)}</small></div>
         ${mine ? `<button class="icon-btn" data-sdel aria-label="Story löschen">${icon('trash')}</button>` : ''}
         <button class="icon-btn" data-sclose aria-label="Schließen">${icon('close')}</button></div>
       ${mine ? '' : `<form class="s-foot"><input placeholder="Antworten an ${esc(g.user.username)} …" maxlength="500" enterkeyhint="send"></form>`}`;
@@ -1090,13 +1213,13 @@ async function viewActivity(ctx) {
 }
 function notifRow(n) {
   const u = n.user;
-  const text = { like: 'gefällt dein Beitrag.', comment: 'hat deinen Beitrag kommentiert.', follow: 'folgt dir jetzt.' }[n.type] || '';
+  const text = { like: 'gefällt dein Beitrag.', comment: 'hat deinen Beitrag kommentiert.', follow: 'folgt dir jetzt.', verified: 'hat dein Konto verifiziert. Du hast jetzt das blaue Häkchen.' }[n.type] || '';
   const right = n.type === 'follow'
     ? `<button class="btn small ${n.following ? '' : 'primary'}" data-act="follow" data-user="${esc(u.username)}" data-off="Zurückfolgen">${n.following ? 'Folge ich' : 'Zurückfolgen'}</button>`
     : n.post_image ? `<a href="#/p/${n.post_id}"><img class="thumb" src="${esc(n.post_image)}" alt=""></a>` : (n.post_id ? `<a href="#/p/${n.post_id}" class="icon-btn">${icon('text')}</a>` : '');
   const href = n.post_id ? `#/p/${n.post_id}` : `#/u/${enc(u.username)}`;
   return `<div class="row">${n.read ? '' : '<span class="udot"></span>'}<a href="#/u/${enc(u.username)}">${avatar(u, 'm')}</a>
-    <a class="txt" href="${href}" style="white-space:normal"><b>${esc(u.username)}</b> <span style="color:var(--fg-2)">${text}</span> <span style="color:var(--muted)">${ago(n.created_at)}</span></a>${right}</div>`;
+    <a class="txt" href="${href}" style="white-space:normal"><b>${nameB(u, 'username')}</b> <span style="color:var(--fg-2)">${text}</span> <span style="color:var(--muted)">${ago(n.created_at)}</span></a>${right}</div>`;
 }
 
 // ---------- Chats ----------
@@ -1110,7 +1233,7 @@ async function viewChats(ctx) {
     if (!ctx.alive()) return;
     view.innerHTML = conversations.length
       ? `<div class="list" style="padding-top:6px">${conversations.map((c) => `<a class="row" href="#/chats/${enc(c.user.username)}">${avatar(c.user, 'l')}
-          <div class="txt"><b>${esc(c.user.name)}</b><small class="${c.unread ? 'unread' : ''}">${c.last.mine ? 'Du: ' : ''}${esc(c.last.text)} · ${ago(c.last.created_at)}</small></div>${c.unread ? '<span class="udot"></span>' : ''}</a>`).join('')}</div>`
+          <div class="txt"><b>${nameB(c.user)}</b><small class="${c.unread ? 'unread' : ''}">${c.last.mine ? 'Du: ' : ''}${esc(c.last.text)} · ${ago(c.last.created_at)}</small></div>${c.unread ? '<span class="udot"></span>' : ''}</a>`).join('')}</div>`
       : emptyState('chat', 'Deine Nachrichten', 'Schreib privat mit Menschen, denen du folgst.', '<button class="btn primary" data-new>Nachricht schreiben</button>');
     $('[data-new]', view)?.addEventListener('click', openNewChat);
     markLoaded(view);
@@ -1124,7 +1247,7 @@ function openNewChat() {
   const sh = sheet({ title: 'Neue Nachricht', full: true, body: `<div class="search" style="margin-top:2px">${icon('search')}<input placeholder="Suchen …" autocomplete="off"></div><div data-r>${loader()}</div>` });
   const input = $('input', sh.body), box = $('[data-r]', sh.body);
   const show = (users) => {
-    box.innerHTML = users.length ? `<div class="list">${users.filter((u) => u.id !== S.me.id).map((u) => `<a class="row" href="#/chats/${enc(u.username)}" data-close>${avatar(u, 'm')}<div class="txt"><b>${esc(u.username)}</b><small>${esc(u.name)}</small></div></a>`).join('')}</div>`
+    box.innerHTML = users.length ? `<div class="list">${users.filter((u) => u.id !== S.me.id).map((u) => `<a class="row" href="#/chats/${enc(u.username)}" data-close>${avatar(u, 'm')}<div class="txt"><b>${nameB(u, 'username')}</b><small>${esc(u.name)}</small></div></a>`).join('')}</div>`
       : '<p style="color:var(--muted);text-align:center;padding:30px">Niemand gefunden</p>';
     markLoaded(box);
   };
@@ -1148,8 +1271,8 @@ async function viewThread(ctx) {
   const data = await api(`/messages/${enc(username)}`);
   if (!ctx.alive()) return;
   const u = data.user;
-  $('#top .title').innerHTML = `<a href="#/u/${enc(u.username)}" style="display:inline-flex;align-items:center;gap:8px">${avatar(u, 's')}${esc(u.name)}</a>`;
-  view.innerHTML = `<div class="chat-head">${avatar(u, 'xl')}<b style="font-size:18px;margin-top:6px">${esc(u.name)}</b><small>@${esc(u.username)} · Noir</small>
+  $('#top .title').innerHTML = `<a href="#/u/${enc(u.username)}" style="display:inline-flex;align-items:center;gap:8px">${avatar(u, 's')}${nameB(u)}</a>`;
+  view.innerHTML = `<div class="chat-head">${avatar(u, 'xl')}<b style="font-size:18px;margin-top:6px">${nameB(u)}</b><small>@${esc(u.username)} · Noir</small>
       <a class="btn small" href="#/u/${enc(u.username)}" style="margin-top:6px">Profil ansehen</a></div>
     <div class="chat" data-chat></div><div class="chat-dock">${inputBar('Nachricht …')}</div>`;
   markLoaded(view);
@@ -1219,6 +1342,7 @@ async function viewProfile(ctx) {
     if (btn) btn.onclick = () => menuSheet([
       { icon: 'chat', label: 'Nachricht senden', run: () => go(`/chats/${u.username}`) },
       { icon: 'link', label: 'Profillink kopieren', run: async () => { try { await navigator.clipboard.writeText(`${location.origin}/#/u/${u.username}`); toast('Link kopiert'); } catch { /* */ } } },
+      ...modItems(u, () => router()),
     ]);
   }
   const imgs = posts;
@@ -1231,7 +1355,8 @@ async function viewProfile(ctx) {
           <button data-list="following"><b>${fmt(u.stats.following)}</b><small>Folge ich</small></button>
         </div>
       </div>
-      <div><h2>${esc(u.name)}</h2><div class="handle">@${esc(u.username)}</div>
+      <div><h2>${nameB(u)}</h2><div class="handle">@${esc(u.username)}${roleLabel(u.role) ? `<span class="role-tag ${u.role}">${icon(u.role === 'owner' ? 'crown' : 'shield')}${roleLabel(u.role)}</span>` : ''}</div>
+        ${u.banned ? `<div class="banned-note">${icon('ban')}Gesperrt${u.ban_reason ? ': ' + esc(u.ban_reason) : ''}</div>` : ''}
         ${u.bio ? `<div class="bio">${rich(u.bio)}</div>` : ''}
         ${u.follows_you && !u.is_me ? '<span class="follows-you">Folgt dir</span>' : ''}</div>
       <div class="buttons">${u.is_me
@@ -1298,6 +1423,7 @@ function openSettings() {
   menuSheet([
     { icon: 'edit', label: 'Profil bearbeiten', run: openEditProfile },
     { icon: 'bookmark', label: 'Gespeichert', run: () => go('/saved') },
+    ...(staff() ? [{ icon: owner() ? 'crown' : 'shield', label: owner() ? 'Owner-Bereich' : 'Moderation', run: () => go('/admin') }] : []),
     { icon: 'lock', label: 'Passwort ändern', run: openPassword },
     { icon: 'logout', label: 'Abmelden', run: logout },
     { icon: 'trash', label: 'Konto löschen', danger: true, run: openDeleteAccount },

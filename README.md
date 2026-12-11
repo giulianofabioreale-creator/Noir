@@ -38,6 +38,7 @@ npm test
 | Space | Mosaik der beliebtesten Beiträge, Vorschläge, Suche nach Menschen und `#Hashtags` |
 | Chats | Direktnachrichten mit Live-Aktualisierung, Ungelesen-Zähler, Beiträge per Nachricht teilen |
 | Aktivität | Likes, Kommentare und neue Follower, gruppiert nach „Neu / Diese Woche / Früher“ |
+| Verwaltung | Owner-Konto mit blauem Häkchen, Häkchen an andere vergeben und entziehen, Admins ernennen, Konten sperren (mit Grund) und entsperren, Beiträge und Kommentare entfernen, Übersicht im Owner-Bereich |
 | Sonstiges | Kommentare, Speichern/Lesezeichen, Follower-Listen, @Erwähnungen, installierbar als App (PWA-Manifest) |
 
 ## Aufbau
@@ -53,7 +54,20 @@ data/         Datenbank (noir.db) und Uploads, wird automatisch angelegt
 
 **Sicherheit:** Passwörter mit scrypt und Salt; Sessions als HttpOnly-Cookie mit SameSite=Lax; JSON-Pflicht für schreibende Anfragen; strikte Content-Security-Policy; alle Nutzereingaben werden escaped; nur JPEG/PNG/WebP/GIF als Upload (max. 6 MB); Begrenzung von Login-Versuchen.
 
-**Konfiguration:** `PORT` (Standard 3000) und `NOIR_DATA` (Speicherort für Datenbank und Uploads).
+**Konfiguration:** `PORT` (Standard 3000), `NOIR_DATA` (Speicherort für Datenbank und Uploads), `NOIR_OWNER_USERNAME` und `NOIR_OWNER_PASSWORD` (Owner-Konto).
+
+## Owner & Admins
+
+Der Owner wird über `NOIR_OWNER_USERNAME` und `NOIR_OWNER_PASSWORD` festgelegt. Beim Start legt der Server das Konto an (oder macht ein bestehendes Konto mit diesem Namen zum Owner); niemand sonst kann den Namen registrieren. Der Owner hat immer das blaue Häkchen und sieht im Menü den **Owner-Bereich**.
+
+| Recht | Owner | Admin |
+|---|---|---|
+| Häkchen vergeben / entziehen | ✓ | |
+| Admins ernennen / absetzen | ✓ | |
+| Konten sperren / entsperren | ✓ | ✓ (keine Admins) |
+| Beiträge, Kommentare, alle Inhalte eines Kontos entfernen | ✓ | ✓ |
+
+Gesperrte Konten werden sofort abgemeldet, können sich nicht mehr anmelden (sie sehen den Grund) und sind mit allen Inhalten für andere unsichtbar. Nach dem Entsperren ist alles wieder da.
 
 ## Veröffentlichen
 

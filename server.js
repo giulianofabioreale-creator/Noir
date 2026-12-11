@@ -59,13 +59,21 @@ function currentUser(req) {
   const row = q(`SELECT u.*, s.created_at AS s_created FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`).get(token);
   if (!row) return null;
   if (now() - row.s_created > SESSION_DAYS * 864e5) { q('DELETE FROM sessions WHERE token = ?').run(token); return null; }
+  if (row.banned) return null;
   return row;
 }
 
+// Rollen: owner > admin > user
+const isStaff = (u) => u && (u.role === 'owner' || u.role === 'admin');
+const isOwner = (u) => u && u.role === 'owner';
+const badgeFields = (u) => ({ verified: !!u.verified || u.role === 'owner', role: u.role || 'user' });
+
 function publicUser(u) {
   if (!u) return null;
-  return { id: u.id, username: u.username, name: u.name, bio: u.bio, avatar: u.avatar || null, created_at: u.created_at };
+  return { id: u.id, username: u.username, name: u.name, bio: u.bio, avatar: u.avatar || null, created_at: u.created_at, ...badgeFields(u) };
 }
+// Kurzform für Autoren in Beiträgen, Kommentaren, Listen
+const miniUser = (r, idKey = 'uid') => ({ id: r[idKey], username: r.username, name: r.name, avatar: r.avatar, verified: !!r.verified || r.role === 'owner', role: r.role || 'user' });
 
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 
@@ -80,19 +88,19 @@ function notify(userId, actorId, type, postId = null) {
 
 const POST_SELECT = `
   SELECT p.id, p.image, p.caption, p.created_at, p.user_id,
-         u.username, u.name, u.avatar,
+         u.username, u.name, u.avatar, u.verified, u.role,
          (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
-         (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+         (SELECT COUNT(*) FROM comments c JOIN users cu ON cu.id = c.user_id AND cu.banned = 0 WHERE c.post_id = p.id) AS comment_count,
          EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = :me) AS liked,
          EXISTS(SELECT 1 FROM saves s WHERE s.post_id = p.id AND s.user_id = :me) AS saved
-  FROM posts p JOIN users u ON u.id = p.user_id`;
+  FROM posts p JOIN users u ON u.id = p.user_id AND u.banned = 0`;
 
 function shapePost(r) {
   return {
     id: r.id, image: r.image, caption: r.caption, created_at: r.created_at,
     like_count: r.like_count, comment_count: r.comment_count,
     liked: !!r.liked, saved: !!r.saved,
-    user: { id: r.user_id, username: r.username, name: r.name, avatar: r.avatar },
+    user: miniUser(r, 'user_id'),
   };
 }
 
@@ -101,10 +109,37 @@ function getPost(id, me) {
   return r ? shapePost(r) : null;
 }
 
-function userByName(username) {
+// Gesperrte Profile sieht nur das Team (Owner/Admins)
+function userByName(username, me) {
   const u = q('SELECT * FROM users WHERE username = ?').get(String(username));
-  if (!u) fail(404, 'Profil nicht gefunden');
+  if (!u || (u.banned && !isStaff(me))) fail(404, 'Profil nicht gefunden');
   return u;
+}
+
+// ---------- Owner-Konto ----------
+// Der Owner wird über Umgebungsvariablen festgelegt und bei jedem Start sichergestellt,
+// damit er auch nach einem Zurücksetzen der Datenbank (z. B. kostenloser Hosting-Plan) existiert.
+const OWNER_USERNAME = String(process.env.NOIR_OWNER_USERNAME || '').trim().toLowerCase().replace(/^@/, '');
+const OWNER_PASSWORD = String(process.env.NOIR_OWNER_PASSWORD || '');
+function ensureOwner() {
+  if (!OWNER_USERNAME) return;
+  if (!/^[a-z0-9._]{3,30}$/.test(OWNER_USERNAME)) { console.warn('  NOIR_OWNER_USERNAME ist ungültig.'); return; }
+  let u = q('SELECT * FROM users WHERE username = ?').get(OWNER_USERNAME);
+  if (!u) {
+    if (OWNER_PASSWORD.length < 8) { console.warn('  Owner-Konto fehlt: NOIR_OWNER_PASSWORD (mind. 8 Zeichen) setzen.'); return; }
+    q("INSERT INTO users (username, name, password_hash, created_at, role, verified) VALUES (?,?,?,?, 'owner', 1)")
+      .run(OWNER_USERNAME, OWNER_USERNAME, hashPassword(OWNER_PASSWORD), now());
+  } else {
+    // Der reservierte Name gehört dem Owner: Passwort aus der Umgebung gilt
+    if (OWNER_PASSWORD.length >= 8 && !verifyPassword(OWNER_PASSWORD, u.password_hash)) {
+      q('UPDATE users SET password_hash=? WHERE id=?').run(hashPassword(OWNER_PASSWORD), u.id);
+      q('DELETE FROM sessions WHERE user_id=?').run(u.id);
+    }
+    q("UPDATE users SET role='owner', verified=1, banned=0 WHERE id=?").run(u.id);
+  }
+  // Es gibt genau einen Owner
+  q("UPDATE users SET role='admin' WHERE role='owner' AND username != ?").run(OWNER_USERNAME);
+  console.log(`  Owner: @${OWNER_USERNAME}`);
 }
 
 // Einfache Begrenzung für Login-Versuche
@@ -134,7 +169,7 @@ route('POST', '/api/auth/signup', async (req, res, { body }) => {
   if (!/^[a-z0-9._]{3,30}$/.test(username)) fail(400, 'Benutzername: 3–30 Zeichen, nur a–z, 0–9, Punkt und Unterstrich');
   if (!name) fail(400, 'Bitte gib deinen Namen ein');
   if (password.length < 8) fail(400, 'Das Passwort braucht mindestens 8 Zeichen');
-  if (q('SELECT 1 FROM users WHERE username = ?').get(username)) fail(409, 'Dieser Benutzername ist schon vergeben');
+  if (username === OWNER_USERNAME || q('SELECT 1 FROM users WHERE username = ?').get(username)) fail(409, 'Dieser Benutzername ist schon vergeben');
   const info = q('INSERT INTO users (username, name, password_hash, created_at) VALUES (?,?,?,?)').run(username, name, hashPassword(password), now());
   const token = crypto.randomBytes(32).toString('hex');
   q('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, info.lastInsertRowid, now());
@@ -146,6 +181,7 @@ route('POST', '/api/auth/login', async (req, res, { body }) => {
   rateLimit('login:' + req.socket.remoteAddress);
   const user = q('SELECT * FROM users WHERE username = ?').get(str(body.username, 60).replace(/^@/, '').toLowerCase());
   if (!user || !verifyPassword(String(body.password || ''), user.password_hash)) fail(401, 'Benutzername oder Passwort ist falsch');
+  if (user.banned) fail(403, user.ban_reason ? `Dein Konto wurde gesperrt: ${user.ban_reason}` : 'Dein Konto wurde gesperrt.');
   const token = crypto.randomBytes(32).toString('hex');
   q('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, user.id, now());
   send(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400, req) });
@@ -168,7 +204,8 @@ route('PATCH', '/api/me', async (req, res, { me, body }) => {
     username = str(body.username, 30).toLowerCase();
     if (!/^[a-z0-9._]{3,30}$/.test(username)) fail(400, 'Benutzername: 3–30 Zeichen, nur a–z, 0–9, Punkt und Unterstrich');
     const taken = q('SELECT id FROM users WHERE username = ?').get(username);
-    if (taken && taken.id !== me.id) fail(409, 'Dieser Benutzername ist schon vergeben');
+    if ((taken && taken.id !== me.id) || (username === OWNER_USERNAME && me.username !== OWNER_USERNAME)) fail(409, 'Dieser Benutzername ist schon vergeben');
+    if (isOwner(me) && OWNER_USERNAME && username !== me.username) fail(400, 'Der Owner-Benutzername wird in den Server-Einstellungen festgelegt');
   }
   if (!name) fail(400, 'Der Name darf nicht leer sein');
   let avatar = me.avatar;
@@ -187,6 +224,7 @@ route('POST', '/api/me/password', async (req, res, { me, body }) => {
 });
 
 route('DELETE', '/api/me', async (req, res, { me, body }) => {
+  if (isOwner(me)) fail(400, 'Das Owner-Konto kann nicht gelöscht werden');
   if (!verifyPassword(String(body.password || ''), me.password_hash)) fail(400, 'Das Passwort ist falsch');
   for (const p of q('SELECT image FROM posts WHERE user_id=?').all(me.id)) deleteImage(p.image);
   for (const s of q('SELECT image FROM stories WHERE user_id=?').all(me.id)) deleteImage(s.image);
@@ -214,7 +252,7 @@ route('GET', '/api/explore', async (req, res, { me }) => {
   const rows = q(`${POST_SELECT} WHERE p.user_id != :me
     ORDER BY (like_count * 3 + comment_count * 2) / ((:now - p.created_at) / 3600000.0 + 2) DESC, p.id DESC LIMIT 60`).all({ me: me.id, now: now() });
   const suggestions = q(`SELECT u.*, (SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id) AS followers
-    FROM users u WHERE u.id != :me AND u.id NOT IN (SELECT followee_id FROM follows WHERE follower_id = :me)
+    FROM users u WHERE u.id != :me AND u.banned = 0 AND u.id NOT IN (SELECT followee_id FROM follows WHERE follower_id = :me)
     ORDER BY followers DESC, u.created_at DESC LIMIT 12`).all({ me: me.id });
   send(res, 200, { posts: rows.map(shapePost), suggestions: suggestions.map((u) => ({ ...publicUser(u), followers: u.followers })) });
 });
@@ -230,14 +268,14 @@ route('GET', '/api/search', async (req, res, { me, query }) => {
   const term = raw.replace(/^@/, '').replace(/[%_]/g, '');
   if (!term) return send(res, 200, { users: [] });
   const rows = q(`SELECT u.*, EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = :me AND f.followee_id = u.id) AS following
-    FROM users u WHERE u.username LIKE :t OR u.name LIKE :t
+    FROM users u WHERE (u.username LIKE :t OR u.name LIKE :t) AND u.banned = 0
     ORDER BY (u.username LIKE :p) DESC, u.username LIMIT 25`).all({ me: me.id, t: `%${term}%`, p: `${term}%` });
   send(res, 200, { users: rows.map((u) => ({ ...publicUser(u), following: !!u.following })) });
 });
 
 // Profile
 route('GET', '/api/users/:username', async (req, res, { me, params }) => {
-  const u = userByName(params.username);
+  const u = userByName(params.username, me);
   const stats = q(`SELECT
       (SELECT COUNT(*) FROM posts WHERE user_id = :id) AS posts,
       (SELECT COUNT(*) FROM follows WHERE followee_id = :id) AS followers,
@@ -246,11 +284,12 @@ route('GET', '/api/users/:username', async (req, res, { me, params }) => {
       EXISTS(SELECT 1 FROM follows WHERE follower_id = :id AND followee_id = :me) AS follows_you,
       EXISTS(SELECT 1 FROM stories WHERE user_id = :id AND created_at > :since) AS has_story`).get({ id: u.id, me: me.id, since: now() - STORY_MS });
   send(res, 200, { user: { ...publicUser(u), stats: { posts: stats.posts, followers: stats.followers, following: stats.following },
+    ...(isStaff(me) ? { banned: !!u.banned, ban_reason: u.ban_reason } : {}),
     is_me: u.id === me.id, is_following: !!stats.is_following, follows_you: !!stats.follows_you, has_story: !!stats.has_story } });
 });
 
 route('GET', '/api/users/:username/posts', async (req, res, { me, params }) => {
-  const u = userByName(params.username);
+  const u = userByName(params.username, me);
   const rows = q(`${POST_SELECT} WHERE p.user_id = :uid ORDER BY p.id DESC LIMIT 200`).all({ me: me.id, uid: u.id });
   send(res, 200, { posts: rows.map(shapePost) });
 });
@@ -259,9 +298,9 @@ function listHandler(list) {
   const join = list === 'followers' ? 'f.follower_id' : 'f.followee_id';
   const where = list === 'followers' ? 'f.followee_id' : 'f.follower_id';
   return async (req, res, { me, params }) => {
-    const u = userByName(params.username);
+    const u = userByName(params.username, me);
     const rows = q(`SELECT u.*, EXISTS(SELECT 1 FROM follows x WHERE x.follower_id = :me AND x.followee_id = u.id) AS following
-      FROM follows f JOIN users u ON u.id = ${join} WHERE ${where} = :id ORDER BY f.created_at DESC`).all({ id: u.id, me: me.id });
+      FROM follows f JOIN users u ON u.id = ${join} AND u.banned = 0 WHERE ${where} = :id ORDER BY f.created_at DESC`).all({ id: u.id, me: me.id });
     send(res, 200, { users: rows.map((r) => ({ ...publicUser(r), following: !!r.following, is_me: r.id === me.id })) });
   };
 }
@@ -269,7 +308,7 @@ route('GET', '/api/users/:username/followers', listHandler('followers'));
 route('GET', '/api/users/:username/following', listHandler('following'));
 
 route('POST', '/api/users/:username/follow', async (req, res, { me, params }) => {
-  const u = userByName(params.username);
+  const u = userByName(params.username, me);
   if (u.id === me.id) fail(400, 'Du kannst dir nicht selbst folgen');
   const exists = q('SELECT 1 FROM follows WHERE follower_id=? AND followee_id=?').get(me.id, u.id);
   if (exists) q('DELETE FROM follows WHERE follower_id=? AND followee_id=?').run(me.id, u.id);
@@ -306,7 +345,7 @@ route('PATCH', '/api/posts/:id', async (req, res, { me, params, body }) => {
 route('DELETE', '/api/posts/:id', async (req, res, { me, params }) => {
   const p = q('SELECT * FROM posts WHERE id=?').get(Number(params.id));
   if (!p) fail(404, 'Beitrag nicht gefunden');
-  if (p.user_id !== me.id) fail(403, 'Nicht erlaubt');
+  if (p.user_id !== me.id && !isStaff(me)) fail(403, 'Nicht erlaubt');
   q('DELETE FROM posts WHERE id=?').run(p.id);
   deleteImage(p.image);
   send(res, 200, { ok: true });
@@ -339,10 +378,10 @@ route('GET', '/api/saved', async (req, res, { me }) => {
 });
 
 route('GET', '/api/posts/:id/comments', async (req, res, { me, params }) => {
-  const rows = q(`SELECT c.id, c.text, c.created_at, u.id AS uid, u.username, u.name, u.avatar
-    FROM comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id ASC`).all(Number(params.id));
+  const rows = q(`SELECT c.id, c.text, c.created_at, u.id AS uid, u.username, u.name, u.avatar, u.verified, u.role
+    FROM comments c JOIN users u ON u.id = c.user_id AND u.banned = 0 WHERE c.post_id = ? ORDER BY c.id ASC`).all(Number(params.id));
   send(res, 200, { comments: rows.map((r) => ({ id: r.id, text: r.text, created_at: r.created_at, mine: r.uid === me.id,
-    user: { id: r.uid, username: r.username, name: r.name, avatar: r.avatar } })) });
+    user: miniUser(r) })) });
 });
 
 route('POST', '/api/posts/:id/comments', async (req, res, { me, params, body }) => {
@@ -358,28 +397,28 @@ route('POST', '/api/posts/:id/comments', async (req, res, { me, params, body }) 
 route('DELETE', '/api/comments/:id', async (req, res, { me, params }) => {
   const c = q('SELECT c.*, p.user_id AS owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id=?').get(Number(params.id));
   if (!c) fail(404, 'Kommentar nicht gefunden');
-  if (c.user_id !== me.id && c.owner !== me.id) fail(403, 'Nicht erlaubt');
+  if (c.user_id !== me.id && c.owner !== me.id && !isStaff(me)) fail(403, 'Nicht erlaubt');
   q('DELETE FROM comments WHERE id=?').run(c.id);
   send(res, 200, { ok: true });
 });
 
 // Stories
 route('GET', '/api/stories', async (req, res, { me }) => {
-  const rows = q(`SELECT s.id, s.image, s.created_at, u.id AS uid, u.username, u.name, u.avatar
-    FROM stories s JOIN users u ON u.id = s.user_id
+  const rows = q(`SELECT s.id, s.image, s.created_at, u.id AS uid, u.username, u.name, u.avatar, u.verified, u.role
+    FROM stories s JOIN users u ON u.id = s.user_id AND u.banned = 0
     WHERE s.created_at > :since AND (s.user_id = :me OR s.user_id IN (SELECT followee_id FROM follows WHERE follower_id = :me))
     ORDER BY s.created_at ASC`).all({ me: me.id, since: now() - STORY_MS });
   const groups = new Map();
   for (const r of rows) {
-    if (!groups.has(r.uid)) groups.set(r.uid, { user: { id: r.uid, username: r.username, name: r.name, avatar: r.avatar }, items: [] });
+    if (!groups.has(r.uid)) groups.set(r.uid, { user: miniUser(r), items: [] });
     groups.get(r.uid).items.push({ id: r.id, image: r.image, created_at: r.created_at });
   }
   const list = [...groups.values()].sort((a, b) => (a.user.id === me.id ? -1 : b.user.id === me.id ? 1 : b.items.at(-1).created_at - a.items.at(-1).created_at));
   send(res, 200, { stories: list });
 });
 
-route('GET', '/api/users/:username/stories', async (req, res, { params }) => {
-  const u = userByName(params.username);
+route('GET', '/api/users/:username/stories', async (req, res, { me, params }) => {
+  const u = userByName(params.username, me);
   const items = q('SELECT id, image, created_at FROM stories WHERE user_id=? AND created_at > ? ORDER BY created_at ASC').all(u.id, now() - STORY_MS);
   send(res, 200, { story: { user: publicUser(u), items } });
 });
@@ -401,13 +440,13 @@ route('DELETE', '/api/stories/:id', async (req, res, { me, params }) => {
 // Benachrichtigungen
 route('GET', '/api/notifications', async (req, res, { me }) => {
   const rows = q(`SELECT n.id, n.type, n.read, n.created_at, n.post_id, p.image AS post_image,
-      u.id AS uid, u.username, u.name, u.avatar,
+      u.id AS uid, u.username, u.name, u.avatar, u.verified, u.role,
       EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = :me AND f.followee_id = u.id) AS following
-    FROM notifications n JOIN users u ON u.id = n.actor_id LEFT JOIN posts p ON p.id = n.post_id
+    FROM notifications n JOIN users u ON u.id = n.actor_id AND u.banned = 0 LEFT JOIN posts p ON p.id = n.post_id
     WHERE n.user_id = :me ORDER BY n.created_at DESC LIMIT 100`).all({ me: me.id });
   send(res, 200, { notifications: rows.map((r) => ({ id: r.id, type: r.type, read: !!r.read, created_at: r.created_at,
     post_id: r.post_id, post_image: r.post_image, following: !!r.following,
-    user: { id: r.uid, username: r.username, name: r.name, avatar: r.avatar } })) });
+    user: miniUser(r) })) });
 });
 
 route('POST', '/api/notifications/read', async (req, res, { me }) => {
@@ -422,15 +461,15 @@ route('GET', '/api/conversations', async (req, res, { me }) => {
              CASE WHEN receiver_id = :me AND read = 0 THEN 1 ELSE 0 END AS unread
       FROM messages WHERE sender_id = :me OR receiver_id = :me)
     SELECT m.partner, MAX(m.id) AS last_id, SUM(m.unread) AS unread,
-           u.username, u.name, u.avatar, lm.text, lm.created_at, lm.sender_id
-    FROM m JOIN users u ON u.id = m.partner JOIN messages lm ON lm.id = (SELECT MAX(id) FROM m m2 WHERE m2.partner = m.partner)
+           u.username, u.name, u.avatar, u.verified, u.role, lm.text, lm.created_at, lm.sender_id
+    FROM m JOIN users u ON u.id = m.partner AND u.banned = 0 JOIN messages lm ON lm.id = (SELECT MAX(id) FROM m m2 WHERE m2.partner = m.partner)
     GROUP BY m.partner ORDER BY last_id DESC`).all({ me: me.id });
   send(res, 200, { conversations: rows.map((r) => ({ unread: r.unread, last: { text: r.text, created_at: r.created_at, mine: r.sender_id === me.id },
-    user: { id: r.partner, username: r.username, name: r.name, avatar: r.avatar } })) });
+    user: miniUser(r, 'partner') })) });
 });
 
 route('GET', '/api/messages/:username', async (req, res, { me, params, query }) => {
-  const u = userByName(params.username);
+  const u = userByName(params.username, me);
   const after = Number(query.get('after')) || 0;
   const rows = q(`SELECT id, sender_id, text, created_at FROM messages
     WHERE ((sender_id = :me AND receiver_id = :u) OR (sender_id = :u AND receiver_id = :me)) AND id > :after
@@ -440,13 +479,94 @@ route('GET', '/api/messages/:username', async (req, res, { me, params, query }) 
 });
 
 route('POST', '/api/messages/:username', async (req, res, { me, params, body }) => {
-  const u = userByName(params.username);
+  const u = userByName(params.username, me);
   if (u.id === me.id) fail(400, 'Du kannst dir nicht selbst schreiben');
   const text = str(body.text, 2000);
   if (!text) fail(400, 'Nachricht ist leer');
   const info = q('INSERT INTO messages (sender_id, receiver_id, text, created_at) VALUES (?,?,?,?)').run(me.id, u.id, text, now());
   send(res, 201, { message: { id: Number(info.lastInsertRowid), text, created_at: now(), mine: true } });
 });
+
+// ---------- Verwaltung (Owner & Admins) ----------
+// Rechte:  Owner → Häkchen vergeben, Admins ernennen, sperren, Inhalte löschen
+//          Admin → sperren (keine Admins/Owner), Inhalte löschen
+const requireStaff = (me) => { if (!isStaff(me)) fail(403, 'Nur für Owner und Admins'); };
+const requireOwner = (me) => { if (!isOwner(me)) fail(403, 'Nur der Owner darf das'); };
+const adminUser = (u) => ({ ...publicUser(u), banned: !!u.banned, ban_reason: u.ban_reason,
+  posts: u.posts ?? 0, followers: u.followers ?? 0 });
+
+route('GET', '/api/admin/stats', async (req, res, { me }) => {
+  requireStaff(me);
+  const s = q(`SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE verified = 1 OR role = 'owner') AS verified,
+    (SELECT COUNT(*) FROM users WHERE banned = 1) AS banned, (SELECT COUNT(*) FROM posts) AS posts,
+    (SELECT COUNT(*) FROM users WHERE created_at > :day) AS new_today`).get({ day: now() - 864e5 });
+  send(res, 200, { stats: s });
+});
+
+route('GET', '/api/admin/users', async (req, res, { me, query }) => {
+  requireStaff(me);
+  const term = str(query.get('q'), 40).replace(/^@/, '').replace(/[%_]/g, '');
+  const filter = query.get('filter') || 'all';
+  const where = { all: '1', verified: "(u.verified = 1 OR u.role = 'owner')", banned: 'u.banned = 1', staff: "u.role IN ('owner','admin')" }[filter] || '1';
+  const rows = q(`SELECT u.*, (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS posts,
+      (SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id) AS followers
+    FROM users u WHERE ${where} AND (:t = '' OR u.username LIKE :like OR u.name LIKE :like)
+    ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.created_at DESC LIMIT 200`).all({ t: term, like: `%${term}%` });
+  send(res, 200, { users: rows.map(adminUser) });
+});
+
+function targetFor(me, username) {
+  const u = q('SELECT * FROM users WHERE username = ?').get(String(username));
+  if (!u) fail(404, 'Profil nicht gefunden');
+  if (u.role === 'owner') fail(403, 'Der Owner kann nicht verändert werden');
+  if (u.role === 'admin' && !isOwner(me)) fail(403, 'Nur der Owner kann Admins verwalten');
+  return u;
+}
+const fresh = (id) => adminUser(q('SELECT * FROM users WHERE id = ?').get(id));
+
+route('POST', '/api/admin/users/:username/verify', async (req, res, { me, params, body }) => {
+  requireOwner(me);
+  const u = q('SELECT * FROM users WHERE username = ?').get(params.username);
+  if (!u) fail(404, 'Profil nicht gefunden');
+  if (u.role === 'owner') fail(400, 'Der Owner ist immer verifiziert');
+  const v = typeof body.verified === 'boolean' ? body.verified : !u.verified;
+  q('UPDATE users SET verified = ? WHERE id = ?').run(v ? 1 : 0, u.id);
+  if (v) notify(u.id, me.id, 'verified');
+  send(res, 200, { user: fresh(u.id) });
+});
+
+route('POST', '/api/admin/users/:username/ban', async (req, res, { me, params, body }) => {
+  requireStaff(me);
+  const u = targetFor(me, params.username);
+  if (u.id === me.id) fail(400, 'Du kannst dich nicht selbst sperren');
+  const ban = typeof body.banned === 'boolean' ? body.banned : !u.banned;
+  q('UPDATE users SET banned = ?, ban_reason = ? WHERE id = ?').run(ban ? 1 : 0, ban ? str(body.reason, 200) : '', u.id);
+  if (ban) q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  send(res, 200, { user: fresh(u.id) });
+});
+
+route('POST', '/api/admin/users/:username/role', async (req, res, { me, params, body }) => {
+  requireOwner(me);
+  const u = targetFor(me, params.username);
+  const role = body.role === 'admin' ? 'admin' : 'user';
+  if (u.banned && role === 'admin') fail(400, 'Gesperrte Konten können keine Admins werden');
+  q('UPDATE users SET role = ? WHERE id = ?').run(role, u.id);
+  send(res, 200, { user: fresh(u.id) });
+});
+
+route('POST', '/api/admin/users/:username/clear', async (req, res, { me, params }) => {
+  // Alle Beiträge, Stories und Kommentare eines Kontos entfernen
+  requireStaff(me);
+  const u = targetFor(me, params.username);
+  for (const p of q('SELECT image FROM posts WHERE user_id=?').all(u.id)) deleteImage(p.image);
+  for (const s of q('SELECT image FROM stories WHERE user_id=?').all(u.id)) deleteImage(s.image);
+  q('DELETE FROM posts WHERE user_id=?').run(u.id);
+  q('DELETE FROM stories WHERE user_id=?').run(u.id);
+  q('DELETE FROM comments WHERE user_id=?').run(u.id);
+  send(res, 200, { user: fresh(u.id) });
+});
+
+ensureOwner();
 
 // ---------- Statische Dateien ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',

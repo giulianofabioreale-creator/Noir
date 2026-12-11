@@ -463,3 +463,33 @@ main.view { padding: 4px 0 calc(var(--safe-b) + 150px); min-height: 70dvh; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
 }
+
+/* ---------- Verifiziert & Rollen ---------- */
+:root { --verified: #1d9bf0; }
+.vbadge { width: 1.05em; height: 1.05em; flex: none; display: inline-block; vertical-align: -0.16em; margin-left: .28em;
+  filter: drop-shadow(0 0 6px rgba(29,155,240,.35)); animation: vpop .6s var(--spring) both; }
+@keyframes vpop { from { transform: scale(.3) rotate(-25deg); opacity: 0; } to { transform: none; opacity: 1; } }
+.profile h2 .vbadge { width: 1.15em; height: 1.15em; }
+.role-tag { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 2px 8px 2px 6px; border-radius: var(--pill);
+  font-size: 11.5px; font-weight: 600; letter-spacing: .02em; background: var(--surface-2); color: #fff; vertical-align: 1px; }
+.role-tag .i { width: 13px; height: 13px; }
+.role-tag.owner { background: #fff; color: #000; }
+.role-tag.banned { background: rgba(255,107,107,.14); color: #ff6b6b; }
+.banned-note { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 5px 11px; border-radius: var(--pill);
+  font-size: 12.5px; color: #ff6b6b; background: rgba(255,107,107,.1); }
+.banned-note .i { width: 14px; height: 14px; }
+.row .txt .tags { display: flex; gap: 6px; margin-top: 5px; }
+.row .txt .tags .role-tag { margin-left: 0; }
+.row.is-banned > a:first-child { opacity: .45; filter: grayscale(1); }
+
+/* ---------- Owner-Bereich ---------- */
+.admin-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0 20px 18px; }
+.admin-stats .stat { padding: 14px 12px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); }
+.admin-stats .stat b { display: block; font-size: 22px; font-weight: 650; letter-spacing: -.03em; }
+.admin-stats .stat small { color: var(--muted); font-size: 12px; }
+.chips { display: flex; gap: 8px; padding: 0 20px 10px; overflow-x: auto; scrollbar-width: none; }
+.chips .chip { flex: none; padding: 8px 15px; border-radius: var(--pill); background: var(--surface); border: 1px solid var(--line);
+  font-size: 14px; font-weight: 500; color: var(--fg-2); text-decoration: none; transition: background .25s, color .25s, transform .3s var(--spring); }
+.chips .chip:active { transform: scale(.95); }
+.chips .chip.on { background: #fff; color: #000; border-color: #fff; }
+@media (max-width: 420px) { .admin-stats { grid-template-columns: repeat(2, 1fr); } }

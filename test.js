@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'noir-test-'));
 process.env.NOIR_DATA = tmp;
+process.env.NOIR_OWNER_USERNAME = 'chef';
+process.env.NOIR_OWNER_PASSWORD = 'owner-pass-123';
 const server = require('./server');
 
 // 1x1 PNG
@@ -124,6 +126,41 @@ server.listen(0, async () => {
       assert.equal((await a('POST', '/me/password', { current: 'falsch', next: 'neuespasswort' })).status, 400);
       assert.equal((await a('POST', '/me/password', { current: 'passwort123', next: 'neuespasswort' })).status, 200);
       assert.equal((await anon('POST', '/auth/login', { username: 'anna.neu', password: 'neuespasswort' })).status, 200);
+    });
+    await step('Owner: Häkchen, Admins, Sperren', async () => {
+      const o = client(base), c = client(base);
+      assert.equal((await anon('POST', '/auth/signup', { username: 'chef', name: 'Fake', password: 'passwort123' })).status, 409);
+      const lo = await o('POST', '/auth/login', { username: 'chef', password: 'owner-pass-123' });
+      assert.equal(lo.user.role, 'owner'); assert.equal(lo.user.verified, true);
+      assert.equal((await o('DELETE', '/me', { password: 'owner-pass-123' })).status, 400);
+      assert.equal((await b('GET', '/admin/users')).status, 403);
+      assert.equal((await b('POST', '/admin/users/anna.neu/verify', {})).status, 403);
+      // Häkchen vergeben → erscheint überall
+      assert.equal((await o('POST', '/admin/users/anna.neu/verify', { verified: true })).user.verified, true);
+      assert.equal((await b('GET', '/users/anna.neu')).user.verified, true);
+      assert.equal((await b('GET', `/posts/${postId}`)).post.user.verified, true);
+      // Ben wird Admin, darf sperren aber keine Häkchen vergeben
+      assert.equal((await o('POST', '/admin/users/ben/role', { role: 'admin' })).user.role, 'admin');
+      assert.equal((await b('GET', '/admin/users')).users.length >= 3, true);
+      assert.equal((await b('POST', '/admin/users/anna.neu/verify', {})).status, 403);
+      assert.equal((await b('POST', '/admin/users/chef/ban', { banned: true })).status, 403);
+      await c('POST', '/auth/signup', { username: 'troll', name: 'Troll', password: 'passwort123' });
+      const tp = await c('POST', '/posts', { caption: 'spam' });
+      assert.equal((await b('DELETE', `/posts/${tp.post.id}`)).status, 200);
+      const ban = await b('POST', '/admin/users/troll/ban', { banned: true, reason: 'Spam' });
+      assert.equal(ban.user.banned, true);
+      assert.equal((await c('GET', '/feed')).status, 401);
+      const relog = await c('POST', '/auth/login', { username: 'troll', password: 'passwort123' });
+      assert.equal(relog.status, 403); assert.match(relog.error, /Spam/);
+      assert.equal((await a('GET', '/users/troll')).status, 404);
+      assert.equal((await a('GET', '/search?q=troll')).users.length, 0);
+      assert.equal((await o('GET', '/users/troll')).user.banned, true);
+      assert.equal((await o('GET', '/admin/users?filter=banned')).users.length, 1);
+      assert.equal((await o('POST', '/admin/users/troll/ban', { banned: false })).user.banned, false);
+      assert.equal((await c('POST', '/auth/login', { username: 'troll', password: 'passwort123' })).status, 200);
+      // Admin kann keinen anderen Admin sperren, Owner entzieht Rechte
+      assert.equal((await o('POST', '/admin/users/ben/role', { role: 'user' })).user.role, 'user');
+      assert.equal((await o('GET', '/admin/stats')).stats.users >= 4, true);
     });
     await step('Konto löschen entfernt alles', async () => {
       assert.equal((await a('DELETE', '/me', { password: 'neuespasswort' })).status, 200);
