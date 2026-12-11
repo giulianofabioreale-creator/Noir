@@ -1,14 +1,17 @@
-# Ein-Klick-Deployment auf Render (Blueprint). Die Datenbank liegt auf einer persistenten Disk.
+# Deployment auf Render (Blueprint), kostenloser Plan.
+# Hinweis: Im kostenlosen Plan gibt es keinen dauerhaften Speicher – Datenbank und
+# Uploads werden bei jedem Neustart oder neuen Deployment zurückgesetzt.
+# Für dauerhafte Daten: plan auf "starter" stellen und den disk-Block wieder einfügen:
+#   disk:
+#     name: noir-data
+#     mountPath: /data
+#     sizeGB: 1
 services:
   - type: web
     name: noir
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /
     envVars:
       - key: NOIR_DATA
         value: /data
-    disk:
-      name: noir-data
-      mountPath: /data
-      sizeGB: 1
