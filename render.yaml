@@ -1,0 +1,14 @@
+# Ein-Klick-Deployment auf Render (Blueprint). Die Datenbank liegt auf einer persistenten Disk.
+services:
+  - type: web
+    name: noir
+    runtime: docker
+    plan: starter
+    healthCheckPath: /
+    envVars:
+      - key: NOIR_DATA
+        value: /data
+    disk:
+      name: noir-data
+      mountPath: /data
+      sizeGB: 1

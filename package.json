@@ -1,0 +1,13 @@
+{
+  "name": "noir",
+  "version": "1.0.0",
+  "description": "Noir – minimalistisches Schwarz-Weiß Social Network",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "seed": "node --no-warnings seed.js",
+    "test": "node --no-warnings test.js"
+  }
+}
